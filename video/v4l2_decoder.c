@@ -30,6 +30,8 @@
 #define OUT_TYPE V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE
 #define CAP_TYPE V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
 #define MAX_OUT 16
+// Native (lane sizeimage): the minimum OUTPUT sizeimage requested (see setup_output).
+#define OUTPUT_SIZEIMAGE_MIN (8u * 1024u * 1024u)
 #define MAX_CAP 32
 #define PTS_RING 256
 
@@ -165,15 +167,16 @@ static int setup_output(mlxr_vdec *d)
 	f.fmt.pix_mp.width = d->cfg.width_hint;
 	f.fmt.pix_mp.height = d->cfg.height_hint;
 	f.fmt.pix_mp.num_planes = 1;
+	// ask for a sizeimage that covers any frame at the stream's bitrate cap (500
+	// Mbps -> 2 MB/frame at 30 fps, 3x that for an IDR), so an AU can never take
+	// the E_TOO_BIG path. The driver may ignore this and pick its own; if it
+	// hands back less, say so once.
+	f.fmt.pix_mp.plane_fmt[0].sizeimage = OUTPUT_SIZEIMAGE_MIN;
 	if (XIOCTL(d->fd, VIDIOC_S_FMT, &f) < 0)
 		return MLXR_VDEC_E_IO;
-	// Nothing here bounds the access-unit size: the driver picks sizeimage for
-	// the size hint and the buffers are mapped at that length, so a frame
-	// above it takes the E_TOO_BIG path in submit. With bitrates now allowed to
-	// 500 Mbps an IDR at 300+ Mbps can run to a few MB. The sizeimage the Frame
-	// returns is not known (only the verbose line below reports it), so it is
-	// left as the driver gave it until a headset run shows the number; if it
-	// turns out small, ask for more with plane_fmt[0].sizeimage before S_FMT.
+	if (f.fmt.pix_mp.plane_fmt[0].sizeimage < OUTPUT_SIZEIMAGE_MIN)
+		vlog("OUTPUT: driver returned sizeimage %u, under the %u requested; AUs above it will drop",
+		      f.fmt.pix_mp.plane_fmt[0].sizeimage, OUTPUT_SIZEIMAGE_MIN);
 	if (d->cfg.verbose) {
 		char b[5];
 		vlog("OUTPUT %s %ux%u sizeimage %u", fourcc_str(f.fmt.pix_mp.pixelformat, b),
